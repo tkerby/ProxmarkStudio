@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlatformStore } from '@/stores/platform'
 import { useRouter } from 'vue-router'
 import { Terminal } from '@xterm/xterm'
+import { installTerminalSelection } from '@/utils/terminalSelection'
 import { FitAddon } from '@xterm/addon-fit'
 import {
   ArrowLeft,
@@ -289,6 +290,7 @@ function initialiseTerminal() {
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
   term.open(terminalHost.value)
+  removeSelection = installTerminalSelection(terminalHost.value, term)
   fitAddon.fit()
   terminalReady.value = true
   writeWelcome()
@@ -516,55 +518,7 @@ function focusTerminal() {
   term?.focus()
 }
 
-let holdTimer: number | undefined
-let anchor: number | undefined
-let startX = 0
-let startY = 0
-
-function touchCell(touch: Touch) {
-  const screen = terminalHost.value?.querySelector('.xterm-screen')?.getBoundingClientRect()
-  if (!term || !screen?.width || !screen.height) return
-  const column = Math.floor((touch.clientX - screen.left) * term.cols / screen.width)
-  const row = Math.floor((touch.clientY - screen.top) * term.rows / screen.height)
-  const bufferRow = term.buffer.active.viewportY + Math.max(0, Math.min(term.rows - 1, row))
-  return bufferRow * term.cols + Math.max(0, Math.min(term.cols - 1, column))
-}
-
-function startSelection(event: TouchEvent) {
-  endSelection()
-  if (event.touches.length !== 1) return
-  const touch = event.touches[0]
-  const cell = touchCell(touch)
-  if (cell === undefined) return
-  startX = touch.clientX
-  startY = touch.clientY
-  holdTimer = window.setTimeout(() => {
-    if (!term) return
-    anchor = cell
-    term.select(cell % term.cols, Math.floor(cell / term.cols), 1)
-  }, 400)
-}
-
-function extendSelection(event: TouchEvent) {
-  if (!term || event.touches.length !== 1) return endSelection()
-  const touch = event.touches[0]
-  if (anchor === undefined) {
-    if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 8) endSelection()
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
-  const cell = touchCell(touch)
-  if (cell === undefined) return
-  const first = Math.min(anchor, cell)
-  term.select(first % term.cols, Math.floor(first / term.cols), Math.abs(cell - anchor) + 1)
-}
-
-function endSelection(event?: TouchEvent) {
-  window.clearTimeout(holdTimer)
-  if (anchor !== undefined) event?.preventDefault()
-  anchor = undefined
-}
+let removeSelection: (() => void) | undefined
 
 async function copySelection() {
   if (!term) return
@@ -678,6 +632,7 @@ watch(
     } else if (term) {
       term.writeln('')
       term.writeln(`\x1b[33m${settings.t('terminal.sessionEnded')}\x1b[0m`)
+      removeSelection?.()
       term.dispose()
       term = null
       fitAddon = null
@@ -705,7 +660,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  endSelection()
+  removeSelection?.()
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   removeViewportWatcher()
   resizeObserver?.disconnect()
@@ -768,9 +723,7 @@ onUnmounted(() => {
 
     <div v-if="connection.isConnected" class="terminal-body">
       <div class="terminal-window">
-        <div ref="terminalHost" class="terminal-host" @click="focusTerminal"
-          @touchstart.capture="startSelection" @touchmove.capture="extendSelection"
-          @touchend.capture="endSelection" @touchcancel.capture="endSelection" />
+        <div ref="terminalHost" class="terminal-host" @click="focusTerminal" />
       </div>
     </div>
 
@@ -962,6 +915,8 @@ onUnmounted(() => {
 }
 
 .terminal-host {
+  position: relative;
+  touch-action: none;
   -webkit-touch-callout: none;
   flex: 1;
   min-height: 0;
@@ -979,17 +934,39 @@ onUnmounted(() => {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: auto;
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .terminal-host :deep(.xterm),
 .terminal-host :deep(.xterm-screen) {
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .terminal-host :deep(.xterm-screen) {
   width: 100%;
 }
+
+.terminal-host :deep(.selection-handle) {
+  position: absolute;
+  z-index: 5;
+  width: 36px;
+  height: 36px;
+  margin-left: -18px;
+  touch-action: none;
+}
+
+.terminal-host :deep(.selection-handle.start) { margin-top: -36px; }
+.terminal-host :deep(.selection-handle::before) {
+  content: '';
+  position: absolute;
+  left: 11px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #58a6ff;
+}
+.terminal-host :deep(.selection-handle.start::before) { bottom: 0; }
+.terminal-host :deep(.selection-handle.end::before) { top: 0; }
 
 .terminal-empty {
   grid-row: 3;
