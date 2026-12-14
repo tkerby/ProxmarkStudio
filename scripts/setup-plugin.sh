@@ -14,6 +14,7 @@ mkdir -p "$TEMP" "$EXTRACT"
 
 if [ -f "$PLUGIN/Cargo.toml" ]; then
   echo "Proxmark3 plugin already present: $PLUGIN"
+  node "$ROOT/scripts/list-python.mjs" "$PLUGIN"
   exit 0
 fi
 
@@ -36,4 +37,5 @@ if [ ! -f "$PLUGIN/Cargo.toml" ]; then
   echo "Extraction failed; expected $PLUGIN/Cargo.toml" >&2
   exit 1
 fi
+node "$ROOT/scripts/list-python.mjs" "$PLUGIN"
 echo "Proxmark3 plugin ready: $PLUGIN"
