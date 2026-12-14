@@ -1,4 +1,5 @@
 mod bridge;
+mod clipboard;
 mod files;
 mod firmware;
 mod http_server;
@@ -56,6 +57,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            clipboard::terminal_clipboard,
             system::get_platform_info,
             system::get_paths,
             system::get_diagnostics,

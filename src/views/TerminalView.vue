@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { usePlatformStore } from '@/stores/platform'
 import { useRouter } from 'vue-router'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -24,6 +26,7 @@ import { useToastStore } from '@/stores/toast'
 import { executeStream, sendInput } from '@/services/pm3'
 import { copyText, errorMessage } from '@/utils/format'
 
+const platform = usePlatformStore()
 const router = useRouter()
 const connection = useConnectionStore()
 const settings = useSettingsStore()
@@ -513,16 +516,54 @@ function focusTerminal() {
   term?.focus()
 }
 
-const clipboardDialog = ref<HTMLDialogElement>()
-const clipboardArea = ref<HTMLTextAreaElement>()
-const copying = ref(false)
-const clipboardValue = ref('')
+let holdTimer: number | undefined
+let anchor: number | undefined
+let startX = 0
+let startY = 0
 
-function showClipboard(value: string, readOnly: boolean) {
-  copying.value = readOnly
-  clipboardValue.value = value
-  clipboardDialog.value?.showModal()
-  nextTick(() => clipboardArea.value?.focus())
+function touchCell(touch: Touch) {
+  const screen = terminalHost.value?.querySelector('.xterm-screen')?.getBoundingClientRect()
+  if (!term || !screen?.width || !screen.height) return
+  const column = Math.floor((touch.clientX - screen.left) * term.cols / screen.width)
+  const row = Math.floor((touch.clientY - screen.top) * term.rows / screen.height)
+  const bufferRow = term.buffer.active.viewportY + Math.max(0, Math.min(term.rows - 1, row))
+  return bufferRow * term.cols + Math.max(0, Math.min(term.cols - 1, column))
+}
+
+function startSelection(event: TouchEvent) {
+  endSelection()
+  if (event.touches.length !== 1) return
+  const touch = event.touches[0]
+  const cell = touchCell(touch)
+  if (cell === undefined) return
+  startX = touch.clientX
+  startY = touch.clientY
+  holdTimer = window.setTimeout(() => {
+    if (!term) return
+    anchor = cell
+    term.select(cell % term.cols, Math.floor(cell / term.cols), 1)
+  }, 400)
+}
+
+function extendSelection(event: TouchEvent) {
+  if (!term || event.touches.length !== 1) return endSelection()
+  const touch = event.touches[0]
+  if (anchor === undefined) {
+    if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 8) endSelection()
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  const cell = touchCell(touch)
+  if (cell === undefined) return
+  const first = Math.min(anchor, cell)
+  term.select(first % term.cols, Math.floor(first / term.cols), Math.abs(cell - anchor) + 1)
+}
+
+function endSelection(event?: TouchEvent) {
+  window.clearTimeout(holdTimer)
+  if (anchor !== undefined) event?.preventDefault()
+  anchor = undefined
 }
 
 async function copySelection() {
@@ -537,15 +578,17 @@ async function copySelection() {
     if (index && !line.isWrapped) output += '\n'
     output += line.translateToString(!buffer.getLine(index + 1)?.isWrapped)
   }
-  showClipboard(output.trimEnd(), true)
+  if (output.trimEnd()) await copyAndReport(output.trimEnd())
 }
 
 async function pasteText() {
   try {
-    insertPaste(await navigator.clipboard.readText())
+    const text = platform.info.os === 'ios'
+      ? await invoke<string>('terminal_clipboard', { text: null })
+      : await navigator.clipboard.readText()
+    insertPaste(text)
   } catch {
-    // Native selection menus still work when WebKit denies clipboard access.
-    showClipboard('', false)
+    toast.error(settings.t('terminal.pasteFailed'))
   }
 }
 
@@ -555,20 +598,10 @@ function insertPaste(value: string) {
   focusTerminal()
 }
 
-function applyClipboard() {
-  const area = clipboardArea.value
-  if (!area) return
-  if (copying.value) {
-    void copyAndReport(area.value.slice(area.selectionStart, area.selectionEnd) || area.value)
-  } else {
-    clipboardDialog.value?.close()
-    insertPaste(area.value)
-  }
-}
-
 async function copyAndReport(selection: string) {
   try {
-    await copyText(selection)
+    if (platform.info.os === 'ios') await invoke('terminal_clipboard', { text: selection })
+    else await copyText(selection)
     toast.success(settings.t('toast.copied'))
   } catch {
     toast.error(settings.t('toast.copyFailed'))
@@ -672,6 +705,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  endSelection()
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   removeViewportWatcher()
   resizeObserver?.disconnect()
@@ -734,7 +768,9 @@ onUnmounted(() => {
 
     <div v-if="connection.isConnected" class="terminal-body">
       <div class="terminal-window">
-        <div ref="terminalHost" class="terminal-host" @click="focusTerminal" />
+        <div ref="terminalHost" class="terminal-host" @click="focusTerminal"
+          @touchstart.capture="startSelection" @touchmove.capture="extendSelection"
+          @touchend.capture="endSelection" @touchcancel.capture="endSelection" />
       </div>
     </div>
 
@@ -756,14 +792,6 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <dialog ref="clipboardDialog" class="clipboard-panel panel" @close="clipboardValue = ''">
-      <textarea ref="clipboardArea" v-model="clipboardValue" class="mono" :readonly="copying"
-        :aria-label="settings.t(copying ? 'terminal.copySelection' : 'terminal.paste')" />
-      <button class="btn btn--outline" @click="clipboardDialog?.close()">{{ settings.t('common.close') }}</button>
-      <button class="btn btn--primary" @click="applyClipboard">
-        {{ settings.t(copying ? 'common.copy' : 'terminal.paste') }}
-      </button>
-    </dialog>
     <footer class="terminal-status">
       <div class="terminal-status__left">
         <span class="status-text" :class="{ 'status-text--running': running }">
@@ -785,26 +813,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.clipboard-panel {
-  margin: auto;
-  width: min(90vw, 640px);
-  padding: 16px;
-  color: var(--text);
-}
-.clipboard-panel::backdrop { background: #0008; }
-.clipboard-panel textarea {
-  display: block;
-  width: 100%;
-  height: 40dvh;
-  margin-bottom: 12px;
-  user-select: text;
-  -webkit-user-select: text;
-  font-size: 16px;
-}
-@media (max-width: 480px) {
-  .terminal-brand span { display: none; }
-}
-
 .terminal-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -954,6 +962,7 @@ onUnmounted(() => {
 }
 
 .terminal-host {
+  -webkit-touch-callout: none;
   flex: 1;
   min-height: 0;
   padding: 0;
@@ -1108,8 +1117,9 @@ onUnmounted(() => {
     display: none;
   }
 
-  .terminal-actions .icon-btn:nth-child(2) {
-    display: none;
+  .terminal-actions .icon-btn {
+    width: 38px;
+    height: 38px;
   }
 
   .terminal-host :deep(.xterm) {
