@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   Clock,
   Copy,
+  ClipboardPaste,
   Expand,
   Minimize2,
   RefreshCw,
@@ -306,15 +307,15 @@ function initialiseTerminal() {
 
 function onTerminalKey(event: KeyboardEvent): boolean {
   if (event.type !== 'keydown') return true
-  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'c') {
-    const selection = term?.getSelection()
-    if (selection) void copyText(selection)
+  if (!event.metaKey && !event.ctrlKey) return true
+  const key = event.key.toLowerCase()
+  if (key === 'c' && (event.metaKey || event.shiftKey || term?.hasSelection())) {
+    event.preventDefault()
+    void copySelection()
     return false
   }
-  if (event.ctrlKey && event.key.toLowerCase() === 'v') {
-    return true
-  }
-  return true
+  // Let the WebView deliver a native paste event to xterm's textarea.
+  return key !== 'v'
 }
 
 function writePrompt() {
@@ -512,9 +513,60 @@ function focusTerminal() {
   term?.focus()
 }
 
+const clipboardDialog = ref<HTMLDialogElement>()
+const clipboardArea = ref<HTMLTextAreaElement>()
+const copying = ref(false)
+const clipboardValue = ref('')
+
+function showClipboard(value: string, readOnly: boolean) {
+  copying.value = readOnly
+  clipboardValue.value = value
+  clipboardDialog.value?.showModal()
+  nextTick(() => clipboardArea.value?.focus())
+}
+
 async function copySelection() {
-  const selection = term?.getSelection()
-  if (!selection) return
+  if (!term) return
+  const selection = term.getSelection()
+  if (selection) return copyAndReport(selection)
+  const buffer = term.buffer.active
+  let output = ''
+  for (let index = 0; index < buffer.length; index++) {
+    const line = buffer.getLine(index)
+    if (!line) continue
+    if (index && !line.isWrapped) output += '\n'
+    output += line.translateToString(!buffer.getLine(index + 1)?.isWrapped)
+  }
+  showClipboard(output.trimEnd(), true)
+}
+
+async function pasteText() {
+  try {
+    insertPaste(await navigator.clipboard.readText())
+  } catch {
+    // Native selection menus still work when WebKit denies clipboard access.
+    showClipboard('', false)
+  }
+}
+
+function insertPaste(value: string) {
+  const text = value.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
+  if (text) term?.paste(text)
+  focusTerminal()
+}
+
+function applyClipboard() {
+  const area = clipboardArea.value
+  if (!area) return
+  if (copying.value) {
+    void copyAndReport(area.value.slice(area.selectionStart, area.selectionEnd) || area.value)
+  } else {
+    clipboardDialog.value?.close()
+    insertPaste(area.value)
+  }
+}
+
+async function copyAndReport(selection: string) {
   try {
     await copyText(selection)
     toast.success(settings.t('toast.copied'))
@@ -647,6 +699,9 @@ onUnmounted(() => {
         <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.copySelection')" @click="copySelection">
           <Copy :size="16" />
         </button>
+        <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.paste')" @click="pasteText">
+          <ClipboardPaste :size="16" />
+        </button>
         <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.clear')" @click="clearTerminal">
           <RotateCcw :size="16" />
         </button>
@@ -701,6 +756,14 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <dialog ref="clipboardDialog" class="clipboard-panel panel" @close="clipboardValue = ''">
+      <textarea ref="clipboardArea" v-model="clipboardValue" class="mono" :readonly="copying"
+        :aria-label="settings.t(copying ? 'terminal.copySelection' : 'terminal.paste')" />
+      <button class="btn btn--outline" @click="clipboardDialog?.close()">{{ settings.t('common.close') }}</button>
+      <button class="btn btn--primary" @click="applyClipboard">
+        {{ settings.t(copying ? 'common.copy' : 'terminal.paste') }}
+      </button>
+    </dialog>
     <footer class="terminal-status">
       <div class="terminal-status__left">
         <span class="status-text" :class="{ 'status-text--running': running }">
@@ -722,6 +785,26 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.clipboard-panel {
+  margin: auto;
+  width: min(90vw, 640px);
+  padding: 16px;
+  color: var(--text);
+}
+.clipboard-panel::backdrop { background: #0008; }
+.clipboard-panel textarea {
+  display: block;
+  width: 100%;
+  height: 40dvh;
+  margin-bottom: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+  font-size: 16px;
+}
+@media (max-width: 480px) {
+  .terminal-brand span { display: none; }
+}
+
 .terminal-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

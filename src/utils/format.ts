@@ -65,9 +65,11 @@ export function copyText(text: string): Promise<void> {
   area.style.opacity = '0'
   document.body.appendChild(area)
   area.select()
-  document.execCommand('copy')
-  area.remove()
-  return Promise.resolve()
+  try {
+    return document.execCommand('copy') ? Promise.resolve() : Promise.reject(new Error('Copy failed'))
+  } finally {
+    area.remove()
+  }
 }
 
 export function base64ToBytes(value: string): Uint8Array {
