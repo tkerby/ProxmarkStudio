@@ -5,6 +5,7 @@ mod http_server;
 mod resources;
 mod state;
 mod system;
+mod workspace;
 
 use std::ffi::CString;
 use std::fs;
@@ -51,8 +52,9 @@ pub fn run() {
         .setup(|app| {
             let home = resolve_home(app.handle())?;
             fs::create_dir_all(home.join("cache"))?;
+            let workspace = workspace::initialize(app.handle(), &home)?;
             set_client_home(&home);
-            app.manage(AppState::new(home));
+            app.manage(AppState::new(home, workspace));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -61,6 +63,8 @@ pub fn run() {
             system::get_diagnostics,
             system::reveal_path,
             system::list_serial_ports,
+            workspace::choose_workspace,
+            workspace::recover_workspace,
             files::list_dir,
             files::read_file,
             files::delete_path,

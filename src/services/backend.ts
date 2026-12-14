@@ -253,6 +253,14 @@ export async function exportWorkspaceZip(destination?: string): Promise<ExportRe
   return invoke<ExportResult>('export_workspace_zip', { destination: destination ?? null })
 }
 
+export function recoverWorkspace(): Promise<number> {
+  return invoke('recover_workspace')
+}
+
+export function chooseWorkspace(reset: boolean): Promise<boolean> {
+  return invoke('choose_workspace', { reset })
+}
+
 export async function pickExportDirectory(): Promise<string | null> {
   if (!isTauri || isAndroid) return null
   return invoke<string | null>('pick_export_directory')

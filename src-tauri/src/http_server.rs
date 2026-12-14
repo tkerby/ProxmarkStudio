@@ -407,7 +407,7 @@ pub async fn start_http_server(
     let port = server.server_addr().to_ip().map(|addr| addr.port()).unwrap_or(8787);
     let token = password;
     let stop = Arc::new(AtomicBool::new(false));
-    let root = state.pm3_dir.clone();
+    let root = state.workspace.clone();
     let thread_stop = stop.clone();
     let thread_token = token.clone();
     std::thread::spawn(move || {

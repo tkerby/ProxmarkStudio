@@ -50,6 +50,22 @@ The plugin is not committed. `scripts/setup-plugin.*` pins the release URL and
 SHA-256, so the source tree stays small and reproducible. The current pin is
 `tauri-plugin-proxmark3` 0.2.8.
 
+## Workspace storage
+
+Files, workspace ZIPs, the optional HTTP server and client output paths use
+the same folder. On iOS the default is Documents, exposed through Files.
+Desktop and Android default to the existing client directory. On iOS or
+desktop, choose a parent folder in Files and restart. The app uses a dedicated
+`Proxmark Studio` subfolder. iOS retains a security-scoped bookmark. Check
+the displayed path after relaunch, as an unavailable provider falls back to
+local storage. Android uses import and share for external providers.
+
+Switching folders leaves existing files in place. **Recover older outputs**
+copies recognised top-level dump and trace files from the previous internal
+directories, skipping existing names. Installed client resources and preferences
+stay under the private client home. On launch Studio updates the three default
+save paths in preferences.json to match the active workspace.
+
 ## Windows
 
 ```powershell

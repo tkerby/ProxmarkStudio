@@ -45,7 +45,8 @@ import { useToastStore } from '@/stores/toast'
 import {
   exportWorkspaceZip,
   importFiles,
-  isAndroid,
+  chooseWorkspace,
+  recoverWorkspace,
   isTauri,
   listDir,
   listNetworkInterfaces,
@@ -123,7 +124,7 @@ const httpBindAddress = ref('0.0.0.0')
 const httpPassword = ref('')
 
 function absolutePath(relative: string): string {
-  const root = platform.paths.pm3Dir
+  const root = platform.paths.workDir
   if (!root) return relative
   const separator = root.includes('\\') ? '\\' : '/'
   return `${root.replace(/[\\/]+$/, '')}${separator}${relative.split('/').join(separator)}`
@@ -454,10 +455,30 @@ function closeExport() {
   if (!exportBusy.value) exportOpen.value = false
 }
 
+async function recoverFiles() {
+  moreOpen.value = false
+  if (!window.confirm(settings.t('files.recoverConfirm'))) return
+  try {
+    const count = await recoverWorkspace()
+    await files.load('')
+    toast.success(settings.t('files.importSuccess', { count }))
+  } catch (error) {
+    toast.error(settings.t('files.importFailed'), errorMessage(error))
+  }
+}
+
+async function changeWorkspace(reset: boolean) {
+  try {
+    if (await chooseWorkspace(reset)) toast.info(settings.t('files.restartWorkspace'))
+  } catch (error) {
+    toast.error(errorMessage(error))
+  }
+}
+
 async function exportZip() {
   if (exportBusy.value) return
   let destination: string | null = null
-  if (!isAndroid) {
+  if (!shareSupported.value) {
     destination = await pickExportDirectory()
     if (!destination) return
   }
@@ -474,7 +495,7 @@ async function exportZip() {
   try {
     const result = await exportWorkspaceZip(destination ?? undefined)
     exportResult.value = `${result.name} · ${formatBytes(result.size)}`
-    if (isAndroid) {
+    if (shareSupported.value) {
       await shareFile(result.path, 'application/zip', result.name)
     } else {
       toast.success(settings.t('files.exportSuccess'), result.path)
@@ -622,7 +643,10 @@ onUnmounted(() => {
       <div class="head-actions">
         <input ref="importInput" class="hidden-file-input" type="file" multiple @change="onImportChange" />
         <div class="head-actions__buttons">
-          <button v-if="isAndroid" class="btn btn--outline btn--sm" :disabled="importBusy" @click="openImport">
+          <button v-if="isRealApp" class="btn btn--outline btn--sm" @click="recoverFiles">
+            <HardDrive :size="14" /> {{ settings.t('files.recover') }}
+          </button>
+          <button v-if="shareSupported" class="btn btn--outline btn--sm" :disabled="importBusy" @click="openImport">
             <Loader2 v-if="importBusy" :size="14" class="spinning" />
             <FileUp v-else :size="14" />
             {{ settings.t('files.import') }}
@@ -649,7 +673,7 @@ onUnmounted(() => {
             <MoreVertical :size="17" />
           </button>
           <div v-if="moreOpen" class="head-actions__menu" @click.stop>
-            <button v-if="isAndroid" class="head-actions__menu-item" @click="moreOpen = false; openImport()">
+            <button v-if="shareSupported" class="head-actions__menu-item" @click="moreOpen = false; openImport()">
               <FileUp :size="15" /> {{ settings.t('files.import') }}
             </button>
             <button class="head-actions__menu-item" @click="moreOpen = false; openHttpConfirm()">
@@ -657,6 +681,9 @@ onUnmounted(() => {
             </button>
             <button class="head-actions__menu-item" @click="moreOpen = false; exportZip()">
               <Upload :size="15" /> {{ settings.t('files.export') }}
+            </button>
+            <button v-if="isRealApp" class="head-actions__menu-item" @click="recoverFiles">
+              <HardDrive :size="15" /> {{ settings.t('files.recover') }}
             </button>
             <button class="head-actions__menu-item" @click="moreOpen = false; files.refresh()">
               <RefreshCw :size="15" /> {{ settings.t('files.refresh') }}
@@ -676,11 +703,15 @@ onUnmounted(() => {
           <span class="workspace-head__label">{{ settings.t('home.workdir') }}</span>
           <div
             class="workspace-head__value mono"
-            :title="platform.paths.pm3Dir"
+            :title="platform.paths.workDir"
           >
-            {{ shortPath(platform.paths.pm3Dir || '—', 74) }}
+            {{ shortPath(platform.paths.workDir || '—', 74) }}
           </div>
         </div>
+      </div>
+      <div v-if="isRealApp && platform.info.os !== 'android'" class="workspace-options">
+        <button class="btn btn--outline btn--sm" @click="changeWorkspace(false)">{{ settings.t('files.chooseFolder') }}</button>
+        <button class="btn btn--outline btn--sm" @click="changeWorkspace(true)">{{ settings.t('files.localFolder') }}</button>
       </div>
       <div class="workspace-head__stats">
         <span><strong>{{ files.fileCount }}</strong> {{ settings.t('files.filesShort') }}</span>
@@ -1213,7 +1244,9 @@ onUnmounted(() => {
 
 /* ---------------------------------------------------------------- workspace */
 
+.workspace-options { display: flex; gap: 6px; flex-wrap: wrap; }
 .workspace-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;

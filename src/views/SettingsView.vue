@@ -528,7 +528,7 @@ onMounted(async () => {
             <h3 class="panel-title"><HardDrive :size="15" />{{ settings.t('home.workdir') }}</h3>
           </div>
           <div class="panel-body">
-            <div class="path-box mono" :title="platform.paths.pm3Dir">{{ shortPath(platform.paths.pm3Dir || '—', 42) }}</div>
+            <div class="path-box mono" :title="platform.paths.workDir">{{ shortPath(platform.paths.workDir || '—', 42) }}</div>
             <p class="footnote">{{ settings.t('settings.workdirHint') }}</p>
             <button class="btn btn--outline btn--sm btn--block" @click="openWorkspace">
               <HardDrive :size="14" />
