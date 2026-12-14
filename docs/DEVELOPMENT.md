@@ -188,6 +188,22 @@ signed; signing and provisioning are handled by a separate automation
 environment. `src-tauri/Info.plist` includes the Bluetooth usage descriptions.
 iOS deliberately has no USB or SPP support.
 
+### Local iOS device signing
+
+Extract the CI app ZIP or use the unsigned device build above. Choose a development
+or Ad Hoc profile covering the device and the certificate. Find its SHA-1 with
+`security find-identity -v -p codesigning`. Keep the profile and IPA outside Git.
+
+```bash
+python3 scripts/sign-ios.py "$APP" "$PROFILE" \
+  --identity "$CERT_SHA1" --bundle-id "$BUNDLE_ID" --output _temp/device.ipa
+```
+
+The script signs a copy, embeds the profile, derives the application identifier
+and team from it, and verifies the signature and entitlements before packaging.
+Use the same registered bundle ID across updates to retain app data. Use Xcode
+for App Store distribution or apps containing extensions or embedded frameworks.
+
 ### App Store screenshots
 
 Store captures live in [`docs/screenshots/ios`](../docs/screenshots/ios). They
