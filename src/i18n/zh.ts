@@ -326,7 +326,7 @@ export const zh: Record<TranslationKey, string> = {
   'files.parent': '返回上一级',
   'files.chooseFolder': '选择存储文件夹…',
   'files.localFolder': '使用本地存储',
-  'files.restartWorkspace': '重启后使用新位置。现有文件保留在原文件夹中。',
+  'files.workspaceChanged': '工作区已更新',
   'files.recover': '恢复旧文件',
   'files.recoverConfirm': '将以前的转储和跟踪文件复制到当前工作区？将跳过已有文件。',
   'files.root': '工作区',

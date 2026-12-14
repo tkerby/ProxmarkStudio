@@ -324,7 +324,7 @@ export const en = {
   'files.parent': 'Up one level',
   'files.chooseFolder': 'Choose storage folder…',
   'files.localFolder': 'Use local storage',
-  'files.restartWorkspace': 'Restart to use the new location. Existing files stay in their original folder.',
+  'files.workspaceChanged': 'Workspace updated',
   'files.recover': 'Recover older outputs',
   'files.recoverConfirm': 'Copy older dumps and traces to the current workspace? Existing files will be skipped.',
   'files.root': 'Workspace',

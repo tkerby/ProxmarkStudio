@@ -52,9 +52,9 @@ pub fn run() {
         .setup(|app| {
             let home = resolve_home(app.handle())?;
             fs::create_dir_all(home.join("cache"))?;
-            let workspace = workspace::initialize(app.handle(), &home)?;
+            let (workspace, local) = workspace::initialize(app.handle(), &home)?;
             set_client_home(&home);
-            app.manage(AppState::new(home, workspace));
+            app.manage(AppState::new(home, workspace, local));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -39,6 +39,7 @@ import {
 } from 'lucide-vue-next'
 import Modal from '@/components/Modal.vue'
 import { useFilesStore } from '@/stores/files'
+import { useResourcesStore } from '@/stores/resources'
 import { usePlatformStore } from '@/stores/platform'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
@@ -64,10 +65,12 @@ import {
   type ReadFileResult,
   type ReadMode,
 } from '@/services/backend'
-import { copyText, errorMessage, formatBytes, formatDate, shortPath } from '@/utils/format'
+import { copyText, errorMessage, formatBytes, formatDate } from '@/utils/format'
 
 const files = useFilesStore()
 const platform = usePlatformStore()
+const resources = useResourcesStore()
+const changingWorkspace = ref(false)
 const settings = useSettingsStore()
 const toast = useToastStore()
 
@@ -468,10 +471,28 @@ async function recoverFiles() {
 }
 
 async function changeWorkspace(reset: boolean) {
+  if (changingWorkspace.value) return
+  changingWorkspace.value = true
   try {
-    if (await chooseWorkspace(reset)) toast.info(settings.t('files.restartWorkspace'))
+    if (!await chooseWorkspace(reset)) return
+    files.query = ''
+    selected.value = null
+    await platform.refreshPaths()
+    await files.load('')
+    toast.success(settings.t('files.workspaceChanged'))
   } catch (error) {
     toast.error(errorMessage(error))
+  } finally {
+    changingWorkspace.value = false
+  }
+}
+
+async function installBaseFiles() {
+  try {
+    await resources.install()
+    await files.refresh()
+  } catch {
+    // The resource store displays the installation error.
   }
 }
 
@@ -623,6 +644,7 @@ watch(viewerMode, () => {
 onMounted(async () => {
   if (!platform.ready) await platform.init()
   await files.load('', 'workspace')
+  if (isRealApp) void resources.refreshStatus()
   window.addEventListener('click', onWindowClick)
   window.addEventListener('keydown', onKeydown)
 })
@@ -640,7 +662,7 @@ onUnmounted(() => {
         <h1 class="page-title">{{ settings.t('files.title') }}</h1>
         <p class="page-subtitle">{{ settings.t('files.subtitle') }}</p>
       </div>
-      <div class="head-actions">
+      <div class="head-actions" :inert="changingWorkspace">
         <input ref="importInput" class="hidden-file-input" type="file" multiple @change="onImportChange" />
         <div class="head-actions__buttons">
           <button v-if="isRealApp" class="btn btn--outline btn--sm" @click="recoverFiles">
@@ -705,15 +727,18 @@ onUnmounted(() => {
             class="workspace-head__value mono"
             :title="platform.paths.workDir"
           >
-            {{ shortPath(platform.paths.workDir || '—', 74) }}
+            {{ platform.workspaceLabel }}
           </div>
         </div>
       </div>
       <div v-if="isRealApp && platform.info.os !== 'android'" class="workspace-options">
-        <button class="btn btn--outline btn--sm" @click="changeWorkspace(false)">{{ settings.t('files.chooseFolder') }}</button>
-        <button class="btn btn--outline btn--sm" @click="changeWorkspace(true)">{{ settings.t('files.localFolder') }}</button>
+        <button class="btn btn--outline btn--sm" :disabled="changingWorkspace || resources.downloading" @click="changeWorkspace(false)">{{ settings.t('files.chooseFolder') }}</button>
+        <button class="btn btn--outline btn--sm" :disabled="changingWorkspace || resources.downloading" @click="changeWorkspace(true)">{{ settings.t('files.localFolder') }}</button>
       </div>
-      <div class="workspace-head__stats">
+      <div v-if="changingWorkspace" role="status" class="workspace-head__stats">
+        <span class="spinner spinner--sm" />{{ settings.t('common.loading') }}
+      </div>
+      <div v-else class="workspace-head__stats">
         <span><strong>{{ files.fileCount }}</strong> {{ settings.t('files.filesShort') }}</span>
         <span class="dot" />
         <span><strong>{{ files.folderCount }}</strong> {{ settings.t('files.foldersShort') }}</span>
@@ -722,7 +747,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <div class="browser">
+    <div class="browser" :inert="changingWorkspace">
       <div class="browser__toolbar">
         <div class="breadcrumbs">
           <button class="crumb crumb--icon" :disabled="!files.path" @click="files.load('')">
@@ -791,6 +816,10 @@ onUnmounted(() => {
 
       <div v-else-if="files.isEmpty" class="empty-state">
         <span class="empty-icon"><FolderOpen :size="23" /></span>
+        <button v-if="isRealApp && !files.path && !resources.installed"
+          class="btn btn--primary btn--sm" :disabled="resources.downloading" @click="installBaseFiles">
+          {{ settings.t(resources.downloading ? 'settings.downloading' : 'settings.downloadResources') }}
+        </button>
         <span class="empty-title">
           {{ settings.t('files.emptyTitle') }}
         </span>
@@ -1237,8 +1266,14 @@ onUnmounted(() => {
     display: block;
   }
 
+  .files-page .page-head {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+
   .files-page .head-actions {
-    margin-top: 22px;
+    margin-top: 0;
   }
 }
 
@@ -2057,6 +2092,19 @@ onUnmounted(() => {
 
   .http-config {
     grid-template-columns: 1fr;
+  }
+
+  .workspace-options {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+
+  .workspace-options .btn {
+    white-space: normal;
+    min-height: 38px;
+    height: auto;
+    padding: 6px;
   }
 
   .workspace-head {

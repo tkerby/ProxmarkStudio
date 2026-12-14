@@ -25,7 +25,7 @@ const RESOURCE_DIRS: &[&str] = &[
 
 fn scope_root(state: &AppState, scope: &str) -> Result<PathBuf, String> {
     match scope {
-        "" | "workspace" => Ok(state.workspace.clone()),
+        "" | "workspace" => Ok(state.workspace()),
         "resources" => Ok(state.pm3_dir.clone()),
         other => Err(format!("Unknown file scope: {other}")),
     }
@@ -332,7 +332,13 @@ pub async fn list_dir(
 ) -> Result<ListDirResult, String> {
     let root = scope_root(&state, &scope)?;
     let resource_view = scope == "resources";
+    let internal = state.pm3_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Also populate workspaces selected before resource copying was added.
+        if !resource_view && path.is_empty() && internal != root
+            && RESOURCE_DIRS.iter().any(|name| internal.join(name).is_dir() && !root.join(name).exists()) {
+            crate::workspace::seed_resources(&internal, &root).map_err(|e| e.to_string())?;
+        }
         let mut result = read_entries(&root, &path)?;
         if resource_view && path.is_empty() {
             result
@@ -360,7 +366,7 @@ pub async fn read_file(
 
 #[tauri::command]
 pub async fn delete_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let root = state.workspace.clone();
+    let root = state.workspace();
     tauri::async_runtime::spawn_blocking(move || {
         let target = safe_existing_path(&root, &path)?;
         if target == canonical_root(&root)? {
@@ -387,7 +393,7 @@ pub async fn move_path(
     target: String,
     name: String,
 ) -> Result<String, String> {
-    let root = state.workspace.clone();
+    let root = state.workspace();
     tauri::async_runtime::spawn_blocking(move || {
         let safe_name = validate_name(&name)?;
         let source_path = safe_existing_path(&root, &source)?;
@@ -429,7 +435,7 @@ pub async fn create_folder(
     parent: String,
     name: String,
 ) -> Result<String, String> {
-    let root = state.workspace.clone();
+    let root = state.workspace();
     tauri::async_runtime::spawn_blocking(move || {
         let safe_name = validate_name(&name)?;
         let parent_path = safe_existing_path(&root, &parent)?;
@@ -586,7 +592,7 @@ pub async fn export_workspace_zip(
     state: State<'_, AppState>,
     destination: Option<String>,
 ) -> Result<ExportResult, String> {
-    let root = state.workspace.clone();
+    let root = state.workspace();
     let cache = state.home.join("cache");
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {

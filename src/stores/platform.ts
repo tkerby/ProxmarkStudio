@@ -28,6 +28,15 @@ export const usePlatformStore = defineStore('platform', {
   getters: {
     isMobile: (state) => state.info.family === 'mobile',
     isDesktop: (state) => state.info.family !== 'mobile',
+    workspaceLabel: (state) => {
+      const path = state.paths.workDir
+      if (!path) return '—'
+      if (state.info.os !== 'ios') return path
+      if (path.endsWith('/Documents') && path.includes('/Containers/Data/Application/')) return 'Documents'
+      const cloud = '/Mobile Documents/com~apple~CloudDocs/'
+      if (path.includes(cloud)) return 'iCloud Drive / ' + path.split(cloud)[1]
+      return path.split('/').slice(-2).join(' / ')
+    },
     osLabel: (state) => {
       const labels: Record<string, string> = {
         windows: 'Windows',

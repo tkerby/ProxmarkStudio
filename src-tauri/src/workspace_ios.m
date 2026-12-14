@@ -3,6 +3,37 @@
 
 static NSString *const folderKey = @"studio.workspaceBookmark";
 static NSURL *activeFolder;
+static NSURL *pendingFolder;
+static NSData *pendingBookmark;
+
+static void shareFolder(NSURL *url) {
+    NSString *path = url.path;
+    if (url && ![url.lastPathComponent isEqualToString:@"Proxmark Studio"]) {
+        path = [url URLByAppendingPathComponent:@"Proxmark Studio"].path;
+    }
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"studio.activeOutputFolder": path ?: @""}];
+}
+
+const char *studio_pending_folder(void) {
+    return pendingFolder.fileSystemRepresentation;
+}
+
+void studio_finish_folder(int commit) {
+    if (commit) {
+        [activeFolder stopAccessingSecurityScopedResource];
+        activeFolder = pendingFolder;
+        if (pendingBookmark) {
+            [NSUserDefaults.standardUserDefaults setObject:pendingBookmark forKey:folderKey];
+        } else {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:folderKey];
+        }
+        shareFolder(activeFolder);
+    } else {
+        [pendingFolder stopAccessingSecurityScopedResource];
+    }
+    pendingFolder = nil;
+    pendingBookmark = nil;
+}
 
 // Keep the sandbox extension alive while the client and Files use this folder.
 const char *studio_workspace(void) {
@@ -18,10 +49,7 @@ const char *studio_workspace(void) {
             includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
         if (fresh) [NSUserDefaults.standardUserDefaults setObject:fresh forKey:folderKey];
     }
-    // The share plugin also checks the active grant before sharing an external file.
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{
-        @"studio.activeOutputFolder": [url URLByAppendingPathComponent:@"Proxmark Studio"].path
-    }];
+    shareFolder(url);
     return activeFolder.fileSystemRepresentation;
 }
 
@@ -41,10 +69,12 @@ const char *studio_workspace(void) {
         NSData *bookmark = [url bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
             includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
         if (bookmark && [NSFileManager.defaultManager isWritableFileAtPath:url.path]) {
-            [NSUserDefaults.standardUserDefaults setObject:bookmark forKey:folderKey];
+            pendingFolder = url;
+            pendingBookmark = bookmark;
             self.result = 1;
+        } else {
+            [url stopAccessingSecurityScopedResource];
         }
-        [url stopAccessingSecurityScopedResource];
     }
     dispatch_semaphore_signal(self.finished);
 }
@@ -53,7 +83,6 @@ const char *studio_workspace(void) {
 // Called only from a blocking worker. UIKit presentation stays on the main queue.
 int studio_pick_workspace(int reset) {
     if (reset) {
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:folderKey];
         return 1;
     }
     StudioFolderPicker *delegate = [StudioFolderPicker new];
