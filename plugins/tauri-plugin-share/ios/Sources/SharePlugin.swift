@@ -28,6 +28,14 @@ struct ShareResponse: Codable {
 class SharePlugin: Plugin {
 	
 	private func getPath(fileURL: String) -> String? {
+            // A security-scoped Files provider URL is already absolute.
+            if let folder = UserDefaults.standard.string(forKey: "studio.activeOutputFolder") {
+                let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath()
+                let file = URL(fileURLWithPath: fileURL).resolvingSymlinksInPath()
+                if file.path.hasPrefix(root.path + "/"), FileManager.default.isReadableFile(atPath: file.path) {
+                    return file.path
+                }
+            }
 			// Remove "/private" prefix if it exists
 			var filePath = "";
 			if fileURL.hasPrefix("/private") {

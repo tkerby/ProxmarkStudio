@@ -80,7 +80,7 @@ pub fn get_platform_info(app: AppHandle) -> PlatformInfo {
 #[tauri::command]
 pub fn get_paths(state: tauri::State<'_, AppState>) -> PathInfo {
     PathInfo {
-        work_dir: state.pm3_dir.display().to_string(),
+        work_dir: state.workspace().display().to_string(),
         pm3_dir: state.pm3_dir.display().to_string(),
         resources_dir: state.pm3_dir.display().to_string(),
     }
@@ -98,7 +98,7 @@ pub fn get_diagnostics(app: AppHandle, state: tauri::State<'_, AppState>) -> Str
         if client_version.is_empty() { "unknown" } else { &client_version },
         option_env!("PM3_CLIENT_COMMIT").unwrap_or("unknown"),
         state.home.display(),
-        state.pm3_dir.display(),
+        state.workspace().display(),
         caps.usb_serial,
         caps.ble,
         caps.spp,
@@ -154,7 +154,7 @@ fn spawn_reveal(path: &std::path::Path) -> Result<(), String> {
 
 #[tauri::command]
 pub fn reveal_path(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
-    let target = safe_existing_path(&state.pm3_dir, &path)?;
+    let target = safe_existing_path(&state.workspace(), &path)?;
     spawn_reveal(&target)
 }
 

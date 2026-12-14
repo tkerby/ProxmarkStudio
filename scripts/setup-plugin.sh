@@ -13,6 +13,7 @@ SHA256="0046204f1239d06ba2e0b4b51bd31a3b9caf6cf6bcd853cf1e26abb161f41c43"
 mkdir -p "$TEMP" "$EXTRACT"
 
 if [ -f "$PLUGIN/Cargo.toml" ]; then
+  node "$ROOT/scripts/workspace-plugin.mjs" "$PLUGIN"
   echo "Proxmark3 plugin already present: $PLUGIN"
   exit 0
 fi
@@ -37,3 +38,4 @@ if [ ! -f "$PLUGIN/Cargo.toml" ]; then
   exit 1
 fi
 echo "Proxmark3 plugin ready: $PLUGIN"
+node "$ROOT/scripts/workspace-plugin.mjs" "$PLUGIN"

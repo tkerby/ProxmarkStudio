@@ -8,6 +8,11 @@ fn main() {
     // Android 15+ devices can use 16 KB memory pages; align the ELF LOAD
     // segments so the native library still loads there.
     let target = std::env::var("TARGET").unwrap_or_default();
+    if target.contains("ios") {
+        println!("cargo:rerun-if-changed=src/workspace_ios.m");
+        println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+        cc::Build::new().file("src/workspace_ios.m").flag("-fobjc-arc").compile("studio_workspace");
+    }
     if target.contains("android") {
         println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
     }

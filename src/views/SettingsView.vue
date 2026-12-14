@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import BrandMark from '@/components/BrandMark.vue'
 import {
   ArrowUpRight,
@@ -34,6 +35,7 @@ import { getDiagnostics, openExternal, revealPath } from '@/services/backend'
 import { copyText, errorMessage, formatBytes, formatDate, shortPath } from '@/utils/format'
 import { APP_LICENSE, APP_REPOSITORY, PLUGIN_REPOSITORY, PROXMARK3_REPOSITORY } from '@/config/links'
 
+const router = useRouter()
 const settings = useSettingsStore()
 const platform = usePlatformStore()
 const resources = useResourcesStore()
@@ -177,6 +179,10 @@ async function copyDiagnostics() {
 }
 
 async function openWorkspace() {
+  if (platform.isMobile) {
+    await router.push({ name: 'files' })
+    return
+  }
   try {
     await revealPath('')
     toast.info(settings.t('toast.revealed'))
@@ -507,7 +513,7 @@ onMounted(async () => {
             </div>
             <div class="about-rows">
               <div><span>{{ settings.t('settings.appVersion') }}</span><strong class="mono">{{ platform.info.version }}</strong></div>
-              <div><span>{{ settings.t('settings.pluginVersion') }}</span><strong class="mono">0.2.6</strong></div>
+              <div><span>{{ settings.t('settings.pluginVersion') }}</span><strong class="mono">0.2.8</strong></div>
               <div><span>{{ settings.t('settings.platform') }}</span><strong>{{ platform.osLabel }} · {{ platform.info.arch }}</strong></div>
               <div><span>{{ settings.t('settings.build') }}</span><strong class="mono">Tauri {{ platform.info.tauriVersion }}</strong></div>
               <div><span>{{ settings.t('settings.license') }}</span><strong class="mono">{{ settings.t('settings.licenseValue') }}</strong></div>
@@ -528,7 +534,7 @@ onMounted(async () => {
             <h3 class="panel-title"><HardDrive :size="15" />{{ settings.t('home.workdir') }}</h3>
           </div>
           <div class="panel-body">
-            <div class="path-box mono" :title="platform.paths.pm3Dir">{{ shortPath(platform.paths.pm3Dir || '—', 42) }}</div>
+            <div class="path-box mono" :title="platform.paths.workDir">{{ platform.workspaceLabel }}</div>
             <p class="footnote">{{ settings.t('settings.workdirHint') }}</p>
             <button class="btn btn--outline btn--sm btn--block" @click="openWorkspace">
               <HardDrive :size="14" />
@@ -1274,6 +1280,8 @@ onMounted(async () => {
     align-self: flex-end;
   }
 
+  .about-link { flex: none; min-height: 36px; }
+  .panel-body > .btn--block { margin-top: 10px; }
   .about-links {
     flex-direction: column;
   }

@@ -19,7 +19,7 @@ const USER_AGENT_VALUE: &str =
     "Proxmark-Studio/0.1 (+https://github.com/RfidResearchGroup/ProxmarkStudio)";
 const PINNED_COMMIT: &str = env!("PM3_CLIENT_COMMIT");
 const MARKER_FILE: &str = ".pm3-resources.json";
-const RESOURCE_DIRS: [&str; 6] = [
+pub(crate) const RESOURCE_DIRS: [&str; 6] = [
     "cmdscripts",
     "dictionaries",
     "lualibs",
@@ -732,7 +732,11 @@ pub async fn install_resources(
     let expected_commit = current_client_commit();
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        download_and_install(&app_handle, &home, &pm3_dir, &expected_commit)
+        let result = download_and_install(&app_handle, &home, &pm3_dir, &expected_commit)?;
+        use tauri::Manager;
+        let state = app_handle.state::<AppState>();
+        crate::workspace::seed_resources(&pm3_dir, &state.workspace()).map_err(|e| e.to_string())?;
+        Ok(result)
     })
     .await
     .map_err(|error| error.to_string())?

@@ -16,6 +16,8 @@ $sha256 = '0046204f1239d06ba2e0b4b51bd31a3b9caf6cf6bcd853cf1e26abb161f41c43'
 New-Item -ItemType Directory -Force $temp, $extractRoot | Out-Null
 
 if ((Test-Path $manifest) -and -not $Force) {
+  node (Join-Path $PSScriptRoot 'workspace-plugin.mjs') $pluginDir
+  if ($LASTEXITCODE -ne 0) { throw "Could not update workspace support" }
   Write-Host "Proxmark3 plugin already present: $pluginDir" -ForegroundColor Green
   exit 0
 }
@@ -44,3 +46,5 @@ if (-not (Test-Path $manifest)) {
 }
 
 Write-Host "Proxmark3 plugin ready: $pluginDir" -ForegroundColor Green
+node (Join-Path $PSScriptRoot 'workspace-plugin.mjs') $pluginDir
+if ($LASTEXITCODE -ne 0) { throw "Could not update workspace support" }
