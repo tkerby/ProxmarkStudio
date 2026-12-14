@@ -17,6 +17,8 @@ New-Item -ItemType Directory -Force $temp, $extractRoot | Out-Null
 
 if ((Test-Path $manifest) -and -not $Force) {
   Write-Host "Proxmark3 plugin already present: $pluginDir" -ForegroundColor Green
+  node (Join-Path $PSScriptRoot 'list-python.mjs') $pluginDir
+  if ($LASTEXITCODE -ne 0) { throw "Could not update script discovery" }
   exit 0
 }
 
@@ -43,4 +45,6 @@ if (-not (Test-Path $manifest)) {
   throw "Extraction failed; expected $manifest"
 }
 
+node (Join-Path $PSScriptRoot 'list-python.mjs') $pluginDir
+if ($LASTEXITCODE -ne 0) { throw "Could not update script discovery" }
 Write-Host "Proxmark3 plugin ready: $pluginDir" -ForegroundColor Green
