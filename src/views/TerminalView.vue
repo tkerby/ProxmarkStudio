@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { usePlatformStore } from '@/stores/platform'
 import { useRouter } from 'vue-router'
 import { Terminal } from '@xterm/xterm'
+import { installTerminalSelection } from '@/utils/terminalSelection'
 import { FitAddon } from '@xterm/addon-fit'
 import {
   ArrowLeft,
   Clock,
   Copy,
+  ClipboardPaste,
   Expand,
   Minimize2,
   RefreshCw,
@@ -23,6 +27,7 @@ import { useToastStore } from '@/stores/toast'
 import { executeStream, sendInput } from '@/services/pm3'
 import { copyText, errorMessage } from '@/utils/format'
 
+const platform = usePlatformStore()
 const router = useRouter()
 const connection = useConnectionStore()
 const settings = useSettingsStore()
@@ -47,6 +52,11 @@ let viewportFrame: number | null = null
 let lineBuffer = ''
 let runningBuffer = ''
 let colorPending = ''
+let pendingReturn = false
+let progressLine = false
+let renderedExtent = 0
+let pendingAppend: symbol | undefined
+let pastePending = false
 let cursorPos = 0
 let history: string[] = []
 let historyIndex = -1
@@ -74,23 +84,39 @@ function colorizeLine(line: string): string {
 
 function writeOutput(chunk: string) {
   if (!term) return
-  colorPending += chunk
-  for (;;) {
-    const index = colorPending.search(/[\r\n]/)
-    if (index < 0) break
-    const line = colorPending.slice(0, index)
-    const isCrLf = colorPending[index] === '\r' && colorPending[index + 1] === '\n'
-    const separator = colorPending[index]
-    colorPending = colorPending.slice(index + (isCrLf ? 2 : 1))
-    term.write(colorizeLine(line))
-    term.write(isCrLf || separator === '\n' ? '\r\n' : '\r')
+  // A CR and its LF can arrive in separate native reads. Only a bare CR
+  // starts an in-place update. Disable wrapping for that physical row so
+  // the next frame can always return to the same position on narrow screens.
+  for (const part of chunk.split(/([\r\n])/)) {
+    if (!part) continue
+    if (part === '\n') {
+      flushOutput()
+      term.write('\r\n')
+      continue
+    }
+    if (pendingReturn) {
+      term.write('\r\x1b[2K\x1b[?7l')
+      progressLine = true
+      pendingReturn = false
+    }
+    if (part === '\r') {
+      if (colorPending) term.write(colorizeLine(colorPending))
+      colorPending = ''
+      pendingReturn = true
+    } else if (progressLine) {
+      term.write(part)
+    } else {
+      colorPending += part
+    }
   }
 }
 
 function flushOutput() {
-  if (!term || !colorPending) return
-  term.write(colorizeLine(colorPending))
+  if (colorPending) term?.write(colorizeLine(colorPending))
+  if (progressLine) term?.write('\x1b[?7h')
   colorPending = ''
+  progressLine = false
+  pendingReturn = false
 }
 
 const statusText = computed(() => {
@@ -148,17 +174,40 @@ function terminalTheme() {
 }
 
 function writeWelcome() {
+  pendingAppend = undefined
+  renderedExtent = 0
   if (!term) return
   if (connection.isConnected) term.write(promptText())
 }
 
-function renderLine() {
+function redrawAfterResize() {
+  // Appends queued by xterm already use the new width when painted.
+  // Replaying the buffer here would print the pending paste twice.
+  if (!term || pendingAppend || running.value || !lineBuffer) return
+  // xterm can leave the active input wrapped at its old width. Walk the
+  // actual continuation rows before redrawing at the new column count.
+  const buffer = term.buffer.active
+  let rows = 0
+  while (rows < buffer.cursorY && buffer.getLine(buffer.baseY + buffer.cursorY - rows)?.isWrapped) rows++
+  renderLine(rows)
+}
+
+function renderLine(previousRows?: number) {
   if (!term) return
-  term.write('\r\x1b[2K')
-  term.write(promptText())
-  term.write(lineBuffer)
-  const back = lineBuffer.length - cursorPos
-  if (back > 0) term.write(`\x1b[${back}D`)
+  const prompt = promptText()
+  const prefix = prompt.replace(/\x1b\[[0-9;]*m/g, '').length
+  const cols = term.cols
+  // A cursor at the right margin wraps only when the next cell is printed.
+  const row = (length: number) => Math.floor((prefix + length - 1) / cols)
+  const up = (rows: number) => rows > 0 ? `\x1b[${rows}A` : ''
+  let display = '\r' + up(previousRows ?? row(renderedExtent)) + '\x1b[J' + prompt + lineBuffer
+  if (cursorPos < lineBuffer.length) {
+    const offset = prefix + cursorPos
+    display += up(row(lineBuffer.length) - Math.floor(offset / cols))
+    display += `\x1b[${offset % cols + 1}G`
+  }
+  term.write(display)
+  renderedExtent = cursorPos < lineBuffer.length ? cursorPos + 1 : cursorPos
 }
 
 function replaceCurrentLine(next: string) {
@@ -169,6 +218,16 @@ function replaceCurrentLine(next: string) {
 
 function insertText(text: string) {
   if (!text) return
+  if (cursorPos === lineBuffer.length) {
+    lineBuffer += text
+    cursorPos = renderedExtent = lineBuffer.length
+    const append = Symbol()
+    pendingAppend = append
+    term?.write(text, () => {
+      if (pendingAppend === append) pendingAppend = undefined
+    })
+    return
+  }
   lineBuffer = lineBuffer.slice(0, cursorPos) + text + lineBuffer.slice(cursorPos)
   cursorPos += text.length
   renderLine()
@@ -285,10 +344,16 @@ function initialiseTerminal() {
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
   term.open(terminalHost.value)
+  removeSelection = installTerminalSelection(terminalHost.value, term)
   fitAddon.fit()
   terminalReady.value = true
   writeWelcome()
   term.focus()
+  let previousCols = term.cols
+  term.onResize(({ cols }) => {
+    if (cols !== previousCols) redrawAfterResize()
+    previousCols = cols
+  })
   term.onData(onTerminalData)
   term.attachCustomKeyEventHandler(onTerminalKey)
   resizeObserver = new ResizeObserver(() => {
@@ -306,18 +371,19 @@ function initialiseTerminal() {
 
 function onTerminalKey(event: KeyboardEvent): boolean {
   if (event.type !== 'keydown') return true
-  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'c') {
-    const selection = term?.getSelection()
-    if (selection) void copyText(selection)
+  if (!event.metaKey && !event.ctrlKey) return true
+  const key = event.key.toLowerCase()
+  if (key === 'c' && (event.metaKey || event.shiftKey || term?.hasSelection())) {
+    event.preventDefault()
+    void copySelection()
     return false
   }
-  if (event.ctrlKey && event.key.toLowerCase() === 'v') {
-    return true
-  }
-  return true
+  // Let the WebView deliver one native paste event to the host.
+  return key !== 'v'
 }
 
 function writePrompt() {
+  renderedExtent = 0
   if (!term || !connection.isConnected) return
   term.write(promptText())
 }
@@ -375,6 +441,7 @@ async function onTerminalData(data: string) {
   if (!connection.isConnected) return
 
   if (data === '\r') {
+    if (cursorPos !== lineBuffer.length) moveCursor(lineBuffer.length)
     const command = lineBuffer.trim()
     lineBuffer = ''
     cursorPos = 0
@@ -389,6 +456,15 @@ async function onTerminalData(data: string) {
 
   if (data === '\u007F') {
     if (!cursorPos) return
+    if (cursorPos === lineBuffer.length && /[ -~]$/.test(lineBuffer)) {
+      lineBuffer = lineBuffer.slice(0, -1)
+      cursorPos--
+      // Reverse wrap lets BS cross soft line breaks. ECH erases just the
+      // cell under the cursor and preserves the wrap flag for the next BS.
+      term.write('\x1b[?45h\b\x1b[X\x1b[?45l')
+      renderedExtent = cursorPos + 1
+      return
+    }
     lineBuffer = lineBuffer.slice(0, cursorPos - 1) + lineBuffer.slice(cursorPos)
     cursorPos -= 1
     renderLine()
@@ -404,9 +480,9 @@ async function onTerminalData(data: string) {
   }
 
   if (data === '\u000C') {
-    cursorPos = 0
     term.clear()
-    writePrompt()
+    renderedExtent = 0
+    renderLine()
     return
   }
 
@@ -482,12 +558,8 @@ async function runCommand(command: string) {
       endedWithNewline = chunk.endsWith('\n')
       writeOutput(chunk)
     })
-    if (colorPending) {
-      flushOutput()
-      term.write('\r\n')
-    } else if (!endedWithNewline) {
-      term.write('\r\n')
-    }
+    flushOutput()
+    if (!endedWithNewline) term.write('\r\n')
   } catch (error) {
     flushOutput()
     if (!endedWithNewline) term.write('\r\n')
@@ -505,18 +577,72 @@ async function runCommand(command: string) {
 
 function clearTerminal() {
   term?.clear()
-  writePrompt()
+  renderedExtent = 0
+  if (!running.value) renderLine()
 }
 
 function focusTerminal() {
   term?.focus()
 }
 
+let removeSelection: (() => void) | undefined
+
 async function copySelection() {
-  const selection = term?.getSelection()
-  if (!selection) return
+  if (!term) return
+  const selection = term.getSelection()
+  if (selection) return copyAndReport(selection)
+  const buffer = term.buffer.active
+  let output = ''
+  for (let index = 0; index < buffer.length; index++) {
+    const line = buffer.getLine(index)
+    if (!line) continue
+    if (index && !line.isWrapped) output += '\n'
+    output += line.translateToString(!buffer.getLine(index + 1)?.isWrapped)
+  }
+  if (output.trimEnd()) await copyAndReport(output.trimEnd())
+}
+
+async function pasteText() {
+  if (pastePending || !term) return
+  pastePending = true
+  const destination = term
   try {
-    await copyText(selection)
+    const text = platform.info.os === 'ios'
+      ? await invoke<string>('terminal_clipboard', { text: null })
+      : await navigator.clipboard.readText()
+    if (term === destination) insertPaste(text)
+  } catch {
+    toast.error(settings.t('terminal.pasteFailed'))
+  } finally {
+    pastePending = false
+  }
+}
+
+function nativePaste(event: ClipboardEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+  if (!pastePending) insertPaste(event.clipboardData?.getData('text/plain') ?? '')
+}
+
+function insertPaste(value: string) {
+  if (!term || !connection.isConnected) return
+  const text = value.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
+  if (!text) return
+  // Both the toolbar and native paste deliver plain text directly to the
+  // editor so neither keyboard modifiers nor control characters are applied.
+  if (running.value) {
+    runningBuffer += text
+    term.write(text)
+  } else {
+    insertText(text)
+  }
+  focusTerminal()
+}
+
+async function copyAndReport(selection: string) {
+  try {
+    if (platform.info.os === 'ios') await invoke('terminal_clipboard', { text: selection })
+    else await copyText(selection)
     toast.success(settings.t('toast.copied'))
   } catch {
     toast.error(settings.t('toast.copyFailed'))
@@ -593,6 +719,7 @@ watch(
     } else if (term) {
       term.writeln('')
       term.writeln(`\x1b[33m${settings.t('terminal.sessionEnded')}\x1b[0m`)
+      removeSelection?.()
       term.dispose()
       term = null
       fitAddon = null
@@ -620,6 +747,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  removeSelection?.()
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   removeViewportWatcher()
   resizeObserver?.disconnect()
@@ -646,6 +774,9 @@ onUnmounted(() => {
         </button>
         <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.copySelection')" @click="copySelection">
           <Copy :size="16" />
+        </button>
+        <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.paste')" :disabled="!connection.isConnected" @click="pasteText">
+          <ClipboardPaste :size="16" />
         </button>
         <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.clear')" @click="clearTerminal">
           <RotateCcw :size="16" />
@@ -679,7 +810,7 @@ onUnmounted(() => {
 
     <div v-if="connection.isConnected" class="terminal-body">
       <div class="terminal-window">
-        <div ref="terminalHost" class="terminal-host" @click="focusTerminal" />
+        <div ref="terminalHost" class="terminal-host" @paste.capture="nativePaste" @click="focusTerminal" />
       </div>
     </div>
 
@@ -871,6 +1002,9 @@ onUnmounted(() => {
 }
 
 .terminal-host {
+  position: relative;
+  touch-action: none;
+  -webkit-touch-callout: none;
   flex: 1;
   min-height: 0;
   padding: 0;
@@ -887,17 +1021,39 @@ onUnmounted(() => {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scroll-behavior: auto;
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .terminal-host :deep(.xterm),
 .terminal-host :deep(.xterm-screen) {
-  touch-action: pan-y;
+  touch-action: none;
 }
 
 .terminal-host :deep(.xterm-screen) {
   width: 100%;
 }
+
+.terminal-host :deep(.selection-handle) {
+  position: absolute;
+  z-index: 5;
+  width: 36px;
+  height: 36px;
+  margin-left: -18px;
+  touch-action: none;
+}
+
+.terminal-host :deep(.selection-handle.start) { margin-top: -36px; }
+.terminal-host :deep(.selection-handle::before) {
+  content: '';
+  position: absolute;
+  left: 11px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #58a6ff;
+}
+.terminal-host :deep(.selection-handle.start::before) { bottom: 0; }
+.terminal-host :deep(.selection-handle.end::before) { top: 0; }
 
 .terminal-empty {
   grid-row: 3;
@@ -1025,8 +1181,9 @@ onUnmounted(() => {
     display: none;
   }
 
-  .terminal-actions .icon-btn:nth-child(2) {
-    display: none;
+  .terminal-actions .icon-btn {
+    width: 38px;
+    height: 38px;
   }
 
   .terminal-host :deep(.xterm) {

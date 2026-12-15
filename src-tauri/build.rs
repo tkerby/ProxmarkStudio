@@ -5,6 +5,10 @@ fn main() {
         .file("src/flash_capture.c")
         .warnings(false)
         .compile("pm3studio_flash_capture");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        println!("cargo:rerun-if-changed=src/clipboard_ios.m");
+        cc::Build::new().file("src/clipboard_ios.m").flag("-fobjc-arc").compile("studio_clipboard");
+    }
     // Android 15+ devices can use 16 KB memory pages; align the ELF LOAD
     // segments so the native library still loads there.
     let target = std::env::var("TARGET").unwrap_or_default();
