@@ -55,6 +55,7 @@ let colorPending = ''
 let pendingReturn = false
 let progressLine = false
 let renderedExtent = 0
+let pendingAppend: symbol | undefined
 let pastePending = false
 let cursorPos = 0
 let history: string[] = []
@@ -173,12 +174,25 @@ function terminalTheme() {
 }
 
 function writeWelcome() {
+  pendingAppend = undefined
   renderedExtent = 0
   if (!term) return
   if (connection.isConnected) term.write(promptText())
 }
 
-function renderLine() {
+function redrawAfterResize() {
+  // Appends queued by xterm already use the new width when painted.
+  // Replaying the buffer here would print the pending paste twice.
+  if (!term || pendingAppend || running.value || !lineBuffer) return
+  // xterm can leave the active input wrapped at its old width. Walk the
+  // actual continuation rows before redrawing at the new column count.
+  const buffer = term.buffer.active
+  let rows = 0
+  while (rows < buffer.cursorY && buffer.getLine(buffer.baseY + buffer.cursorY - rows)?.isWrapped) rows++
+  renderLine(rows)
+}
+
+function renderLine(previousRows?: number) {
   if (!term) return
   const prompt = promptText()
   const prefix = prompt.replace(/\x1b\[[0-9;]*m/g, '').length
@@ -186,7 +200,7 @@ function renderLine() {
   // A cursor at the right margin wraps only when the next cell is printed.
   const row = (length: number) => Math.floor((prefix + length - 1) / cols)
   const up = (rows: number) => rows > 0 ? `\x1b[${rows}A` : ''
-  let display = '\r' + up(row(renderedExtent)) + '\x1b[J' + prompt + lineBuffer
+  let display = '\r' + up(previousRows ?? row(renderedExtent)) + '\x1b[J' + prompt + lineBuffer
   if (cursorPos < lineBuffer.length) {
     const offset = prefix + cursorPos
     display += up(row(lineBuffer.length) - Math.floor(offset / cols))
@@ -207,7 +221,11 @@ function insertText(text: string) {
   if (cursorPos === lineBuffer.length) {
     lineBuffer += text
     cursorPos = renderedExtent = lineBuffer.length
-    term?.write(text)
+    const append = Symbol()
+    pendingAppend = append
+    term?.write(text, () => {
+      if (pendingAppend === append) pendingAppend = undefined
+    })
     return
   }
   lineBuffer = lineBuffer.slice(0, cursorPos) + text + lineBuffer.slice(cursorPos)
@@ -331,6 +349,11 @@ function initialiseTerminal() {
   terminalReady.value = true
   writeWelcome()
   term.focus()
+  let previousCols = term.cols
+  term.onResize(({ cols }) => {
+    if (cols !== previousCols) redrawAfterResize()
+    previousCols = cols
+  })
   term.onData(onTerminalData)
   term.attachCustomKeyEventHandler(onTerminalKey)
   resizeObserver = new ResizeObserver(() => {
@@ -433,6 +456,15 @@ async function onTerminalData(data: string) {
 
   if (data === '\u007F') {
     if (!cursorPos) return
+    if (cursorPos === lineBuffer.length && /[ -~]$/.test(lineBuffer)) {
+      lineBuffer = lineBuffer.slice(0, -1)
+      cursorPos--
+      // Reverse wrap lets BS cross soft line breaks. ECH erases just the
+      // cell under the cursor and preserves the wrap flag for the next BS.
+      term.write('\x1b[?45h\b\x1b[X\x1b[?45l')
+      renderedExtent = cursorPos + 1
+      return
+    }
     lineBuffer = lineBuffer.slice(0, cursorPos - 1) + lineBuffer.slice(cursorPos)
     cursorPos -= 1
     renderLine()
