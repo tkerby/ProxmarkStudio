@@ -52,6 +52,10 @@ let viewportFrame: number | null = null
 let lineBuffer = ''
 let runningBuffer = ''
 let colorPending = ''
+let pendingReturn = false
+let progressLine = false
+let renderedExtent = 0
+let pastePending = false
 let cursorPos = 0
 let history: string[] = []
 let historyIndex = -1
@@ -79,23 +83,39 @@ function colorizeLine(line: string): string {
 
 function writeOutput(chunk: string) {
   if (!term) return
-  colorPending += chunk
-  for (;;) {
-    const index = colorPending.search(/[\r\n]/)
-    if (index < 0) break
-    const line = colorPending.slice(0, index)
-    const isCrLf = colorPending[index] === '\r' && colorPending[index + 1] === '\n'
-    const separator = colorPending[index]
-    colorPending = colorPending.slice(index + (isCrLf ? 2 : 1))
-    term.write(colorizeLine(line))
-    term.write(isCrLf || separator === '\n' ? '\r\n' : '\r')
+  // A CR and its LF can arrive in separate native reads. Only a bare CR
+  // starts an in-place update. Disable wrapping for that physical row so
+  // the next frame can always return to the same position on narrow screens.
+  for (const part of chunk.split(/([\r\n])/)) {
+    if (!part) continue
+    if (part === '\n') {
+      flushOutput()
+      term.write('\r\n')
+      continue
+    }
+    if (pendingReturn) {
+      term.write('\r\x1b[2K\x1b[?7l')
+      progressLine = true
+      pendingReturn = false
+    }
+    if (part === '\r') {
+      if (colorPending) term.write(colorizeLine(colorPending))
+      colorPending = ''
+      pendingReturn = true
+    } else if (progressLine) {
+      term.write(part)
+    } else {
+      colorPending += part
+    }
   }
 }
 
 function flushOutput() {
-  if (!term || !colorPending) return
-  term.write(colorizeLine(colorPending))
+  if (colorPending) term?.write(colorizeLine(colorPending))
+  if (progressLine) term?.write('\x1b[?7h')
   colorPending = ''
+  progressLine = false
+  pendingReturn = false
 }
 
 const statusText = computed(() => {
@@ -153,17 +173,27 @@ function terminalTheme() {
 }
 
 function writeWelcome() {
+  renderedExtent = 0
   if (!term) return
   if (connection.isConnected) term.write(promptText())
 }
 
 function renderLine() {
   if (!term) return
-  term.write('\r\x1b[2K')
-  term.write(promptText())
-  term.write(lineBuffer)
-  const back = lineBuffer.length - cursorPos
-  if (back > 0) term.write(`\x1b[${back}D`)
+  const prompt = promptText()
+  const prefix = prompt.replace(/\x1b\[[0-9;]*m/g, '').length
+  const cols = term.cols
+  // A cursor at the right margin wraps only when the next cell is printed.
+  const row = (length: number) => Math.floor((prefix + length - 1) / cols)
+  const up = (rows: number) => rows > 0 ? `\x1b[${rows}A` : ''
+  let display = '\r' + up(row(renderedExtent)) + '\x1b[J' + prompt + lineBuffer
+  if (cursorPos < lineBuffer.length) {
+    const offset = prefix + cursorPos
+    display += up(row(lineBuffer.length) - Math.floor(offset / cols))
+    display += `\x1b[${offset % cols + 1}G`
+  }
+  term.write(display)
+  renderedExtent = cursorPos < lineBuffer.length ? cursorPos + 1 : cursorPos
 }
 
 function replaceCurrentLine(next: string) {
@@ -174,6 +204,12 @@ function replaceCurrentLine(next: string) {
 
 function insertText(text: string) {
   if (!text) return
+  if (cursorPos === lineBuffer.length) {
+    lineBuffer += text
+    cursorPos = renderedExtent = lineBuffer.length
+    term?.write(text)
+    return
+  }
   lineBuffer = lineBuffer.slice(0, cursorPos) + text + lineBuffer.slice(cursorPos)
   cursorPos += text.length
   renderLine()
@@ -319,11 +355,12 @@ function onTerminalKey(event: KeyboardEvent): boolean {
     void copySelection()
     return false
   }
-  // Let the WebView deliver a native paste event to xterm's textarea.
+  // Let the WebView deliver one native paste event to the host.
   return key !== 'v'
 }
 
 function writePrompt() {
+  renderedExtent = 0
   if (!term || !connection.isConnected) return
   term.write(promptText())
 }
@@ -381,6 +418,7 @@ async function onTerminalData(data: string) {
   if (!connection.isConnected) return
 
   if (data === '\r') {
+    if (cursorPos !== lineBuffer.length) moveCursor(lineBuffer.length)
     const command = lineBuffer.trim()
     lineBuffer = ''
     cursorPos = 0
@@ -410,9 +448,9 @@ async function onTerminalData(data: string) {
   }
 
   if (data === '\u000C') {
-    cursorPos = 0
     term.clear()
-    writePrompt()
+    renderedExtent = 0
+    renderLine()
     return
   }
 
@@ -488,12 +526,8 @@ async function runCommand(command: string) {
       endedWithNewline = chunk.endsWith('\n')
       writeOutput(chunk)
     })
-    if (colorPending) {
-      flushOutput()
-      term.write('\r\n')
-    } else if (!endedWithNewline) {
-      term.write('\r\n')
-    }
+    flushOutput()
+    if (!endedWithNewline) term.write('\r\n')
   } catch (error) {
     flushOutput()
     if (!endedWithNewline) term.write('\r\n')
@@ -511,7 +545,8 @@ async function runCommand(command: string) {
 
 function clearTerminal() {
   term?.clear()
-  writePrompt()
+  renderedExtent = 0
+  if (!running.value) renderLine()
 }
 
 function focusTerminal() {
@@ -536,19 +571,39 @@ async function copySelection() {
 }
 
 async function pasteText() {
+  if (pastePending || !term) return
+  pastePending = true
+  const destination = term
   try {
     const text = platform.info.os === 'ios'
       ? await invoke<string>('terminal_clipboard', { text: null })
       : await navigator.clipboard.readText()
-    insertPaste(text)
+    if (term === destination) insertPaste(text)
   } catch {
     toast.error(settings.t('terminal.pasteFailed'))
+  } finally {
+    pastePending = false
   }
 }
 
+function nativePaste(event: ClipboardEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+  if (!pastePending) insertPaste(event.clipboardData?.getData('text/plain') ?? '')
+}
+
 function insertPaste(value: string) {
+  if (!term || !connection.isConnected) return
   const text = value.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
-  if (text) term?.paste(text)
+  if (!text) return
+  // Both the toolbar and native paste deliver plain text directly to the
+  // editor so neither keyboard modifiers nor control characters are applied.
+  if (running.value) {
+    runningBuffer += text
+    term.write(text)
+  } else {
+    insertText(text)
+  }
   focusTerminal()
 }
 
@@ -688,7 +743,7 @@ onUnmounted(() => {
         <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.copySelection')" @click="copySelection">
           <Copy :size="16" />
         </button>
-        <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.paste')" @click="pasteText">
+        <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.paste')" :disabled="!connection.isConnected" @click="pasteText">
           <ClipboardPaste :size="16" />
         </button>
         <button class="icon-btn icon-btn--bordered" :title="settings.t('terminal.clear')" @click="clearTerminal">
@@ -723,7 +778,7 @@ onUnmounted(() => {
 
     <div v-if="connection.isConnected" class="terminal-body">
       <div class="terminal-window">
-        <div ref="terminalHost" class="terminal-host" @click="focusTerminal" />
+        <div ref="terminalHost" class="terminal-host" @paste.capture="nativePaste" @click="focusTerminal" />
       </div>
     </div>
 
